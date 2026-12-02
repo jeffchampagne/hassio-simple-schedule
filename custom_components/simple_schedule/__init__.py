@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import voluptuous as vol
 
+from homeassistant.components import frontend
+from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import HomeAssistant, ServiceCall, callback
@@ -20,7 +23,6 @@ from homeassistant.helpers.event import (
     async_track_time_interval,
 )
 from homeassistant.helpers.typing import ConfigType
-from homeassistant.components.http import StaticPathConfig
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -118,17 +120,51 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    runtime: SimpleScheduleRuntime | None = hass.data.get(DOMAIN, {}).pop(
+    domain_data = hass.data.get(DOMAIN, {})
+    runtime: SimpleScheduleRuntime | None = domain_data.pop(
         entry.entry_id, None
     )
     if runtime:
         await runtime.async_stop()
+    if not any(isinstance(v, SimpleScheduleRuntime) for v in domain_data.values()):
+        registered_url = domain_data.pop("frontend_url", None)
+        remove_fn = getattr(frontend, "remove_extra_js_url", None)
+        if registered_url and callable(remove_fn):
+            try:
+                remove_fn(hass, registered_url)
+            except Exception:  # noqa: BLE001
+                _LOGGER.debug(
+                    "Could not remove frontend module %s",
+                    registered_url,
+                    exc_info=True,
+                )
     return True
+
+
+def _manifest_version() -> str | None:
+    try:
+        data = json.loads(
+            (Path(__file__).parent / "manifest.json").read_text(encoding="utf-8")
+        )
+        version = data.get("version")
+        return str(version) if version else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+_CARD_VERSION: str | None = _manifest_version()
 
 
 def card_path() -> Path:
     """Lovelace card bundle served at CARD_URL_PATH."""
     return Path(__file__).parent / "www" / "simple-schedule-card.js"
+
+
+def card_url() -> str:
+    """Frontend module URL for the bundled Lovelace card (version cache-busted)."""
+    if _CARD_VERSION:
+        return f"{CARD_URL_PATH}?v={_CARD_VERSION}"
+    return CARD_URL_PATH
 
 
 class SimpleScheduleRuntime:
@@ -268,18 +304,30 @@ class SimpleScheduleRuntime:
             www = card.parent
             _LOGGER.warning("Card file missing under %s", www)
             return
-        try:
-            await self.hass.http.async_register_static_paths(
-                [
-                    StaticPathConfig(
-                        CARD_URL_PATH,
-                        str(card),
-                        cache_headers=False,
-                    )
-                ]
-            )
-        except Exception:  # noqa: BLE001 — already registered on reload
-            _LOGGER.debug("Static path may already be registered", exc_info=True)
+        domain_data = self.hass.data.setdefault(DOMAIN, {})
+        if not domain_data.get("static_path_registered"):
+            try:
+                await self.hass.http.async_register_static_paths(
+                    [
+                        StaticPathConfig(
+                            CARD_URL_PATH,
+                            str(card),
+                            cache_headers=False,
+                        )
+                    ]
+                )
+                domain_data["static_path_registered"] = True
+            except Exception:  # noqa: BLE001 — already registered on reload
+                _LOGGER.debug("Static path may already be registered", exc_info=True)
+        url = card_url()
+        if domain_data.get("frontend_url") != url:
+            try:
+                frontend.add_extra_js_url(self.hass, url)
+                domain_data["frontend_url"] = url
+            except Exception:  # noqa: BLE001
+                _LOGGER.warning(
+                    "Failed to register frontend module %s", url, exc_info=True
+                )
 
     async def async_on_ha_started(self, _event=None) -> None:
         await self.async_start()

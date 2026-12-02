@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 import sys
 import types
 import unittest
@@ -62,12 +63,22 @@ class FakeBus:
         self.events.append((event_type, data))
 
 
+class FakeHttp:
+    def __init__(self) -> None:
+        self.static_paths: list = []
+
+    async def async_register_static_paths(self, configs) -> None:  # noqa: ANN001
+        self.static_paths.extend(configs)
+
+
 class FakeHass:
     def __init__(self) -> None:
         self.config = types.SimpleNamespace(time_zone="America/New_York")
         self.states = types.SimpleNamespace(get=lambda _eid: None)
         self.services = FakeServices()
         self.bus = FakeBus()
+        self.data: dict = {}
+        self.http = FakeHttp()
 
     def async_create_task(self, coro):  # noqa: ANN001, ANN201
         return asyncio.get_running_loop().create_task(coro)
@@ -323,6 +334,61 @@ class CardServingTests(unittest.TestCase):
         self.assertEqual(
             names, ["simple-schedule-card.js", "simple-schedule-card.src.js"]
         )
+
+    def test_card_url_includes_manifest_version(self):
+        manifest = json.loads((PKG / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            SS.card_url(),
+            f"{SS.CARD_URL_PATH}?v={manifest['version']}",
+        )
+
+    def test_manifest_declares_frontend_and_http_dependencies(self):
+        manifest = json.loads((PKG / "manifest.json").read_text(encoding="utf-8"))
+        deps = manifest.get("dependencies", [])
+        self.assertIn("frontend", deps)
+        self.assertIn("http", deps)
+
+    def test_register_static_paths_registers_http_and_frontend_module(self):
+        hass, _store, runtime = _make_runtime()
+        added: list[tuple] = []
+        removed: list[tuple] = []
+
+        def fake_add(h, url, es5=False):  # noqa: ANN001
+            added.append((h, url, es5))
+
+        def fake_remove(h, url, es5=False):  # noqa: ANN001
+            removed.append((h, url, es5))
+
+        async def main():
+            with (
+                mock.patch.object(SS.frontend, "add_extra_js_url", fake_add),
+                mock.patch.object(SS.frontend, "remove_extra_js_url", fake_remove),
+            ):
+                await runtime.async_register_static_paths()
+                # Repeat call must be idempotent.
+                await runtime.async_register_static_paths()
+
+                self.assertEqual(len(hass.http.static_paths), 1)
+                cfg = hass.http.static_paths[0]
+                self.assertEqual(cfg.url_path, SS.CARD_URL_PATH)
+                self.assertEqual(cfg.path, str(SS.card_path()))
+                self.assertFalse(cfg.cache_headers)
+                self.assertEqual(added, [(hass, SS.card_url(), False)])
+
+                # Unload removes frontend module; reload re-adds it without re-registering HTTP.
+                entry = types.SimpleNamespace(entry_id="entry-1")
+                hass.data[SS.DOMAIN][entry.entry_id] = runtime
+                await SS.async_unload_entry(hass, entry)
+                self.assertEqual(removed, [(hass, SS.card_url(), False)])
+
+                await runtime.async_register_static_paths()
+                self.assertEqual(len(hass.http.static_paths), 1)
+                self.assertEqual(
+                    added,
+                    [(hass, SS.card_url(), False), (hass, SS.card_url(), False)],
+                )
+
+        asyncio.run(main())
 
 
 class TickIntervalTests(unittest.TestCase):

@@ -45,6 +45,7 @@ def install_ha_stubs() -> None:
     ha_util = _pkg("homeassistant.util")
     ha_util_dt = types.ModuleType("homeassistant.util.dt")
     ha_components = _pkg("homeassistant.components")
+    ha_components_frontend = types.ModuleType("homeassistant.components.frontend")
     ha_components_http = types.ModuleType("homeassistant.components.http")
     ha_data_entry = types.ModuleType("homeassistant.data_entry_flow")
 
@@ -80,8 +81,10 @@ def install_ha_stubs() -> None:
             return cls
 
     class StaticPathConfig:  # noqa: D101
-        def __init__(self, *args, **kwargs):  # noqa: ANN002, ANN003
-            pass
+        def __init__(self, url_path=None, path=None, cache_headers=True):  # noqa: ANN001
+            self.url_path = url_path
+            self.path = path
+            self.cache_headers = cache_headers
 
     class FlowResult(dict):  # noqa: D101
         pass
@@ -135,6 +138,8 @@ def install_ha_stubs() -> None:
     ha_helpers_cv.entity_id = str
     ha_helpers_cv.string = str
     ha_helpers_cv.ensure_list = lambda x: list(x) if not isinstance(x, list) else x
+    ha_components_frontend.add_extra_js_url = lambda *a, **k: None
+    ha_components_frontend.remove_extra_js_url = lambda *a, **k: None
     ha_components_http.StaticPathConfig = StaticPathConfig
     ha_data_entry.FlowResult = FlowResult
     ha_util_dt.as_local = _DT.as_local
@@ -152,6 +157,7 @@ def install_ha_stubs() -> None:
     ha_helpers.restore_state = ha_helpers_restore  # type: ignore[attr-defined]
     ha_helpers.storage = ha_helpers_storage  # type: ignore[attr-defined]
     ha_helpers.typing = ha_helpers_typing  # type: ignore[attr-defined]
+    ha_components.frontend = ha_components_frontend  # type: ignore[attr-defined]
     ha_components.http = ha_components_http  # type: ignore[attr-defined]
     ha.config_entries = ha_cfg  # type: ignore[attr-defined]
 
@@ -171,6 +177,7 @@ def install_ha_stubs() -> None:
         "homeassistant.util": ha_util,
         "homeassistant.util.dt": ha_util_dt,
         "homeassistant.components": ha_components,
+        "homeassistant.components.frontend": ha_components_frontend,
         "homeassistant.components.http": ha_components_http,
         "homeassistant.data_entry_flow": ha_data_entry,
     }

@@ -54,11 +54,12 @@ Home Assistant **2024.1** or newer.
 
 ### Add the cards to a dashboard
 
-1. Open a dashboard → **Edit** → **Add card**.
-2. Search for **Simple Schedule Card** or **Simple Schedule Group Card**.
-3. Save the card (you can leave **Entity** blank — see below).
+1. Refresh your browser once after adding the integration so Home Assistant loads the bundled card module.
+2. Open a dashboard → **Edit** → **Add card**.
+3. Search for **Simple Schedule Card** or **Simple Schedule Group Card**.
+4. Save the card (you can leave **Entity** blank — see below).
 
-The integration also serves the card file at `/simple_schedule/simple-schedule-card.js`. After an update, if a card looks outdated, see [Troubleshooting](#troubleshooting).
+The integration automatically serves and registers `/simple_schedule/simple-schedule-card.js` with the Home Assistant frontend (no manual **Dashboards → Resources** entry is required). After an update, if a card looks outdated, see [Troubleshooting](#troubleshooting).
 
 ### Creating your first schedules
 

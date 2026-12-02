@@ -154,6 +154,91 @@ console.log("ok");
         self.assertLess(CARD_BUILT.stat().st_size, CARD.stat().st_size)
         self.assertIn("simple-schedule-card v", CARD_BUILT.read_text(encoding="utf-8")[:80])
 
+    def test_built_card_registers_elements_and_custom_cards(self):
+        """Execute minified card bundle in Node VM (immediate and delayed HA boot)."""
+        script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+const code = fs.readFileSync(process.argv[1], "utf8");
+
+function makeEnv(predefineHa) {
+  class FakeLitElement {}
+  FakeLitElement.prototype.html = () => {};
+  FakeLitElement.prototype.css = () => {};
+  class FakeHomeAssistant extends FakeLitElement {}
+  const registry = new Map();
+  let resolveHa;
+  const haReady = new Promise((r) => { resolveHa = r; });
+  if (predefineHa) {
+    registry.set("home-assistant", FakeHomeAssistant);
+    resolveHa(FakeHomeAssistant);
+  }
+  const sandbox = {
+    window: {},
+    customElements: {
+      get: (name) => registry.get(name),
+      define: (name, cls) => {
+        if (registry.has(name)) throw new Error("duplicate define: " + name);
+        registry.set(name, cls);
+      },
+      whenDefined: () => haReady,
+    },
+    setTimeout,
+    clearTimeout,
+    console,
+    CustomEvent: class CustomEvent {},
+    document: { createElement: (t) => ({ tagName: t }) },
+  };
+  sandbox.globalThis = sandbox;
+  return { sandbox, registry, finishHa: () => { registry.set("home-assistant", FakeHomeAssistant); resolveHa(FakeHomeAssistant); } };
+}
+
+function assertRegistered(sandbox, registry, label) {
+  for (const tag of ["simple-schedule-card", "simple-schedule-group-card", "simple-schedule-card-editor"]) {
+    assert(registry.has(tag), `${label}: missing customElement ${tag}`);
+  }
+  const cards = sandbox.window.customCards || [];
+  const types = cards.map((c) => c.type);
+  assert(types.includes("simple-schedule-card"), `${label}: missing simple-schedule-card in customCards`);
+  assert(types.includes("simple-schedule-group-card"), `${label}: missing simple-schedule-group-card in customCards`);
+  assert(cards.length === 2, `${label}: expected 2 customCards, got ${cards.length}`);
+}
+
+(async () => {
+  // Immediate boot (Lovelace resource / already-loaded HA)
+  const imm = makeEnv(true);
+  vm.runInNewContext(code, imm.sandbox);
+  assertRegistered(imm.sandbox, imm.registry, "immediate");
+  // Re-evaluating the bundle must be idempotent (no duplicate customCards or define errors).
+  vm.runInNewContext(code, imm.sandbox);
+  assertRegistered(imm.sandbox, imm.registry, "idempotent");
+
+  // Delayed boot (extra_module_url loaded before home-assistant is defined)
+  const delayed = makeEnv(false);
+  vm.runInNewContext(code, delayed.sandbox);
+  assert(delayed.registry.size === 0, "delayed: should wait for home-assistant");
+  delayed.finishHa();
+  await new Promise((r) => setTimeout(r, 150));
+  assertRegistered(delayed.sandbox, delayed.registry, "delayed");
+  console.log("ok");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+        proc = subprocess.run(
+            ["node", "-e", script, str(CARD_BUILT)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            self.fail(
+                f"card registration harness failed:\nstdout={proc.stdout}\nstderr={proc.stderr}"
+            )
+        self.assertIn("ok", proc.stdout)
+
     def test_hass_relevance_filter(self):
         """Card re-renders only when its own entity or watched entities change."""
         m_action = re.search(r"function sscNormalizeAction\s*\(", self.src)
